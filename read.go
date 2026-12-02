@@ -43,7 +43,7 @@ func Read(data []byte) (save *Save, err error) {
 	if hdr.TacticalSave {
 		return nil, ErrTacticalSave
 	}
-	raw, err := decompress(data, hdr.Version)
+	raw, err := decompress(data, compressedDataStart, hdr.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +57,22 @@ func ReadHeader(data []byte) (hdr Header, err error) {
 	return readHeader(&reader{b: data}), nil
 }
 
-// Decompress returns the decompressed body of a binary save (everything
-// after the 1024-byte header). It does not verify checksums.
+// Decompress returns the decompressed body of a binary save: everything
+// after the header, which is 1024 bytes in Enemy Unknown / Enemy Within saves
+// and variable-length in XCOM 2 saves. It does not verify checksums.
 func Decompress(data []byte) ([]byte, error) {
-	if len(data) < 4 {
+	if len(data) < 8 {
 		return nil, &FormatError{0, "file too short"}
 	}
-	return decompress(data, Version(le.Uint32(data)))
+	v := Version(le.Uint32(data))
+	if v.IsXCom2() {
+		start := int(le.Uint32(data[4:]))
+		if start < x2MinHeaderSize || start > len(data) {
+			return nil, &FormatError{4, fmt.Sprintf("invalid header size %d", start)}
+		}
+		return decompress(data, start, v)
+	}
+	return decompress(data, compressedDataStart, v)
 }
 
 func recoverFormatError(err *error) {
@@ -125,16 +134,16 @@ func readHeader(r *reader) Header {
 	return h
 }
 
-// decompress decompresses the chunks following the header. Each chunk is a
-// UE3 compressed-chunk: magic, block size, total compressed size, total
-// uncompressed size, then (compressed, uncompressed) size pairs for each
-// block, then the block data.
-func decompress(data []byte, v Version) ([]byte, error) {
-	if !v.Supported() {
+// decompress decompresses the chunks from offset start to the end of data.
+// Each chunk is a UE3 compressed-chunk: magic, block size, total compressed
+// size, total uncompressed size, then (compressed, uncompressed) size pairs
+// for each block, then the block data.
+func decompress(data []byte, start int, v Version) ([]byte, error) {
+	if !v.Supported() && !v.IsXCom2() {
 		return nil, &UnsupportedVersionError{v}
 	}
 	var out []byte
-	pos := compressedDataStart
+	pos := start
 	for pos < len(data) {
 		if pos+16 > len(data) {
 			return nil, &FormatError{pos, "truncated compressed chunk header"}

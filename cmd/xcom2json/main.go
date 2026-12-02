@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Scott Vail
 
-// Command xcom2json converts an XCOM: EU/EW saved game to JSON.
+// Command xcom2json converts an XCOM: EU/EW or XCOM 2 saved game to JSON.
+// XCOM 2 saves are recognized by their version and always written with
+// exact floats.
 //
 //	xcom2json [-o <out_file>] [-lf|-crlf] [-exact-floats] <in_file>
 //
@@ -9,6 +11,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"os"
@@ -35,12 +38,28 @@ func main() {
 	if *out == "" {
 		*out = in + ".json"
 	}
-	save, err := xcomsave.ReadFile(in)
+	data, err := os.ReadFile(in)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
-	js := save.MarshalXComJSON(xcomsave.JSONOptions{CRLF: *crlf && !*lf, ExactFloats: *exact})
+	opts := xcomsave.JSONOptions{CRLF: *crlf && !*lf, ExactFloats: *exact}
+	var js []byte
+	if len(data) >= 4 && xcomsave.Version(binary.LittleEndian.Uint32(data)).IsXCom2() {
+		save, err := xcomsave.ReadX2(data)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+		js = save.MarshalXComJSON(opts)
+	} else {
+		save, err := xcomsave.Read(data)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+		js = save.MarshalXComJSON(opts)
+	}
 	if err := os.WriteFile(*out, js, 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)

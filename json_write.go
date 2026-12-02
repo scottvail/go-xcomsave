@@ -42,6 +42,10 @@ type jsonWriter struct {
 	needsComma  bool
 	opts        JSONOptions
 	nl          string
+
+	// x2 is set for XCOM 2 saves, whose JSON has no xcom2json output to
+	// match: raw array data is then always written.
+	x2 bool
 }
 
 func (w *jsonWriter) indent() {
@@ -275,7 +279,7 @@ func (w *jsonWriter) property(p Property) {
 		w.int("data_length", p.DataLength, false)
 		w.int("array_bound", p.ArrayBound, false)
 		data := ""
-		if p.ArrayBound > 0 {
+		if p.ArrayBound > 0 || w.x2 {
 			data = hexString(p.Data)
 		}
 		w.string("data", data, false)
@@ -339,12 +343,42 @@ func (w *jsonWriter) property(p Property) {
 		w.endObject()
 	case *StaticArrayProperty:
 		w.staticArray(p)
+	case *InterfaceProperty:
+		w.beginObject(true)
+		w.common(p, true)
+		w.int("value", p.Value, true)
+		w.endObject()
+	case *DelegateProperty:
+		w.beginObject(false)
+		w.common(p, false)
+		w.int("object", p.Object, false)
+		w.string("function_name", p.FunctionName, false)
+		w.int("function_number", p.FunctionNumber, false)
+		w.string("class_name", p.ClassName, false)
+		w.endObject()
+	case *RawProperty:
+		// raw_data marks a property kept as raw bytes, whatever its kind.
+		w.beginObject(false)
+		w.common(p, false)
+		if p.Type == "StructProperty" || p.Type == "ByteProperty" {
+			w.string("type_name", p.TypeName, false)
+		}
+		w.string("raw_data", hexString(p.Data), false)
+		w.endObject()
 	}
 }
 
 func (w *jsonWriter) staticArray(p *StaticArrayProperty) {
 	w.beginObject(false)
 	w.common(p, false)
+	if p.Indexes != nil {
+		w.key("indexes")
+		w.beginArray(true)
+		for _, i := range p.Indexes {
+			w.rawInt(i, true)
+		}
+		w.endArray()
+	}
 	allInts, allNarrowStrings := len(p.Properties) > 0, len(p.Properties) > 0
 	for _, e := range p.Properties {
 		if _, ok := e.(*IntProperty); !ok {

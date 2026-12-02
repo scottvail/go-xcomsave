@@ -4,7 +4,8 @@
 
 // Package xcomsave reads and writes XCOM: Enemy Unknown / Enemy Within saved
 // games, and converts them to and from the JSON format used by the xcomsave
-// tools (xcom2json / json2xcom).
+// tools (xcom2json / json2xcom). It also reads and writes the header and
+// compressed body of XCOM 2 saves (ReadX2, X2Save).
 //
 // It is a Go port of xcomsave by tracktwo (https://github.com/tracktwo/xcomsave),
 // which is licensed under the GNU GPL v2 or later.
@@ -26,9 +27,17 @@ const (
 	EnemyUnknown       Version = 0x0f
 	EnemyWithin        Version = 0x10
 	EnemyWithinAndroid Version = 0x13
+
+	// XCOM 2 versions. These saves are read with ReadX2 and written with
+	// X2Save.Bytes, not with Read and Save.Bytes.
+	XCom2             Version = 0x14 // XCOM 2
+	WarOfTheChosen    Version = 0x15 // XCOM 2: War of the Chosen
+	WarOfTheChosenTLP Version = 0x16 // War of the Chosen with the Tactical Legacy Pack update
 )
 
-// Supported reports whether this package can read and write the version.
+// Supported reports whether Read and Save.Bytes can handle the version, which
+// is true for the Enemy Unknown / Enemy Within versions. XCOM 2 versions are
+// handled by ReadX2 and X2Save instead; see IsXCom2.
 func (v Version) Supported() bool {
 	switch v {
 	case EnemyUnknown, EnemyWithin, EnemyWithinAndroid:
@@ -45,6 +54,12 @@ func (v Version) String() string {
 		return "Enemy Within"
 	case EnemyWithinAndroid:
 		return "Enemy Within (Android)"
+	case XCom2:
+		return "XCOM 2"
+	case WarOfTheChosen:
+		return "War of the Chosen"
+	case WarOfTheChosenTLP:
+		return "War of the Chosen (Tactical Legacy Pack)"
 	}
 	return fmt.Sprintf("unknown version 0x%x", uint32(v))
 }
@@ -190,6 +205,11 @@ type EnumArrayProperty struct {
 type StaticArrayProperty struct {
 	Name       string
 	Properties []Property
+
+	// Indexes, if not nil, are the array indexes of Properties. XCOM 2
+	// saves omit elements that have their default value, so the stored
+	// elements are not always 0, 1, 2, ...; when they are, Indexes is nil.
+	Indexes []int32
 }
 
 func (p *IntProperty) PropertyName() string         { return p.Name }
@@ -321,5 +341,8 @@ func (e *CRCError) Error() string {
 type UnsupportedVersionError struct{ Version Version }
 
 func (e *UnsupportedVersionError) Error() string {
+	if e.Version.IsXCom2() {
+		return fmt.Sprintf("save version 0x%x is an XCOM 2 save (%v); read it with ReadX2 or ReadX2File", uint32(e.Version), e.Version)
+	}
 	return fmt.Sprintf("unsupported save version 0x%x (supported: 0x0f Enemy Unknown, 0x10 Enemy Within, 0x13 Enemy Within Android)", uint32(e.Version))
 }

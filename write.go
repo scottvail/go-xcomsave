@@ -31,16 +31,9 @@ func (s *Save) Bytes() ([]byte, error) {
 		return nil, err
 	}
 	out := make([]byte, compressedDataStart, compressedDataStart+len(raw)/2)
-	for start := 0; start < len(raw); start += chunkSize {
-		chunk := raw[start:min(start+chunkSize, len(raw))]
-		c, err := compressBlock(s.Header.Version, chunk)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range []uint32{upkMagic, chunkSize, uint32(len(c)), uint32(len(chunk)), uint32(len(c)), uint32(len(chunk))} {
-			out = le.AppendUint32(out, v)
-		}
-		out = append(out, c...)
+	out, err = appendCompressed(out, raw, s.Header.Version)
+	if err != nil {
+		return nil, err
 	}
 	if err := writeHeader(out, &s.Header); err != nil {
 		return nil, err
@@ -68,6 +61,23 @@ func (s *Save) UncompressedBytes() ([]byte, error) {
 		return nil, w.err
 	}
 	return w.b, nil
+}
+
+// appendCompressed appends raw to out as compressed chunks of chunkSize
+// bytes, each holding a single block.
+func appendCompressed(out, raw []byte, v Version) ([]byte, error) {
+	for start := 0; start < len(raw); start += chunkSize {
+		chunk := raw[start:min(start+chunkSize, len(raw))]
+		c, err := compressBlock(v, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range []uint32{upkMagic, chunkSize, uint32(len(c)), uint32(len(chunk)), uint32(len(c)), uint32(len(chunk))} {
+			out = le.AppendUint32(out, n)
+		}
+		out = append(out, c...)
+	}
+	return out, nil
 }
 
 func compressBlock(v Version, chunk []byte) ([]byte, error) {
@@ -240,11 +250,18 @@ func writeProperty(w *writer, p Property, arrayIndex int32, v Version) error {
 	if sa, ok := p.(*StaticArrayProperty); ok {
 		// Static arrays are written as their elements, with increasing
 		// array indexes.
+		if sa.Indexes != nil && len(sa.Indexes) != len(sa.Properties) {
+			return fmt.Errorf("%s: %d indexes for %d elements", sa.Name, len(sa.Indexes), len(sa.Properties))
+		}
 		for i, e := range sa.Properties {
 			if _, nested := e.(*StaticArrayProperty); nested {
 				return fmt.Errorf("%s: nested static array", sa.Name)
 			}
-			if err := writeProperty(w, e, int32(i), v); err != nil {
+			index := int32(i)
+			if sa.Indexes != nil {
+				index = sa.Indexes[i]
+			}
+			if err := writeProperty(w, e, index, v); err != nil {
 				return err
 			}
 		}
@@ -280,7 +297,21 @@ func writeProperty(w *writer, p Property, arrayIndex int32, v Version) error {
 		w.string(p.Value)
 		w.int32(p.Number)
 	case *ObjectProperty:
-		writeActorRef(w, p.Actor, v == EnemyUnknown)
+		writeActorRef(w, p.Actor, v == EnemyUnknown || v.IsXCom2())
+	case *InterfaceProperty:
+		w.int32(p.Value)
+	case *DelegateProperty:
+		w.int32(p.Object)
+		w.string(p.FunctionName)
+		w.int32(p.FunctionNumber)
+		w.string(p.ClassName)
+	case *RawProperty:
+		if p.Type == "StructProperty" || p.Type == "ByteProperty" {
+			w.string(p.TypeName)
+			w.int32(0)
+			valueStart = len(w.b)
+		}
+		w.raw(p.Data)
 	case *ByteProperty:
 		w.string(p.Type)
 		w.int32(0)

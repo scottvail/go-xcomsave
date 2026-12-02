@@ -34,26 +34,33 @@ func (e *JSONError) Error() string {
 }
 
 // UnmarshalXComJSON parses a save in xcom2json's JSON format.
-func UnmarshalXComJSON(data []byte) (save *Save, err error) {
+func UnmarshalXComJSON(data []byte) (*Save, error) {
+	return decodeJSON(data, buildSave)
+}
+
+// decodeJSON parses data and builds a value from its root object with
+// build, which reports errors by panicking with *JSONError or
+// *UnsupportedVersionError.
+func decodeJSON[T any](data []byte, build func(jobj) T) (v T, err error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var root any
 	if err := d.Decode(&root); err != nil {
-		return nil, fmt.Errorf("parsing JSON: %w", err)
+		return v, fmt.Errorf("parsing JSON: %w", err)
 	}
 	defer func() {
 		if r := recover(); r != nil {
 			switch e := r.(type) {
 			case *JSONError:
-				save, err = nil, e
+				err = e
 			case *UnsupportedVersionError:
-				save, err = nil, e
+				err = e
 			default:
 				panic(r)
 			}
 		}
 	}()
-	return buildSave(obj(root, "root")), nil
+	return build(obj(root, "root")), nil
 }
 
 // jobj is a JSON object being decoded; node names the object in errors.
@@ -128,6 +135,15 @@ func (o jobj) arr(key string) []any {
 }
 
 func (o jobj) obj(key string) jobj { return obj(o.get(key), o.node+"."+key) }
+
+// hex decodes a hex string; an empty string gives an empty, non-nil slice.
+func (o jobj) hex(key string) []byte {
+	b, err := hex.DecodeString(o.str(key))
+	if err != nil {
+		o.fail("%s: %v", key, err)
+	}
+	return b
+}
 
 func (o jobj) xstring(key string) String { return xstring(o.get(key), o.node+"."+key) }
 
@@ -281,7 +297,16 @@ func buildPropertyList(a []any, node string) []Property {
 func buildProperty(o jobj) Property {
 	name := o.str("name")
 	o.node += " (" + name + ")"
-	switch kind := o.str("kind"); kind {
+	kind := o.str("kind")
+	if o.has("raw_data") {
+		// A property of any kind kept as raw bytes (XCOM 2 only).
+		p := &RawProperty{Name: name, Type: kind, Data: o.hex("raw_data")}
+		if kind == "StructProperty" || kind == "ByteProperty" {
+			p.TypeName = o.str("type_name")
+		}
+		return p
+	}
+	switch kind {
 	case "IntProperty":
 		return &IntProperty{name, o.int("value")}
 	case "FloatProperty":
@@ -294,6 +319,10 @@ func buildProperty(o jobj) Property {
 		return &NameProperty{name, o.str("string"), o.int("number")}
 	case "ObjectProperty":
 		return &ObjectProperty{name, o.int("actor")}
+	case "InterfaceProperty":
+		return &InterfaceProperty{name, o.int("value")}
+	case "DelegateProperty":
+		return &DelegateProperty{name, o.int("object"), o.str("function_name"), o.int("function_number"), o.str("class_name")}
 	case "ByteProperty":
 		return &ByteProperty{name, o.str("type"), o.str("value"), o.int("number")}
 	case "StructProperty":
@@ -327,6 +356,12 @@ func buildProperty(o jobj) Property {
 			}
 		default:
 			sa.Properties = buildPropertyList(o.arr("properties"), o.node)
+		}
+		if o.has("indexes") {
+			sa.Indexes = ints(o.arr("indexes"), o, "indexes")
+			if len(sa.Indexes) != len(sa.Properties) {
+				o.fail("%d indexes for %d elements", len(sa.Indexes), len(sa.Properties))
+			}
 		}
 		return sa
 	default:

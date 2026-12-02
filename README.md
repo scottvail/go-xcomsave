@@ -8,6 +8,9 @@ writes the same binary saves and the same JSON format.
 
 - Enemy Unknown (0x0f), Enemy Within (0x10) and Enemy Within Android (0x13)
   saves.
+- XCOM 2, War of the Chosen and War of the Chosen with the Tactical Legacy
+  Pack (0x14, 0x15, 0x16) saves, to and from JSON too (see [XCOM 2](#xcom-2)
+  below).
 - No cgo or external tools.
 - Reading a save and writing it back produces a byte-identical file, and the
   JSON output is byte-identical to `xcom2json.exe`'s.
@@ -44,6 +47,71 @@ Notes:
   characters outside Latin-1 to one returns an error rather than corrupting it.
 - Tactical (mid-mission) saves are rejected, as in the original tools.
 
+### XCOM 2
+
+XCOM 2 saves have their own reader and writer:
+
+```go
+save, err := xcomsave.ReadX2File("save_Save 0")
+fmt.Println(save.Header.SaveName.Str, save.Header.DLCFriendlyNames)
+
+// Sections[0] is the game state history: every version of every game state
+// object, oldest first. Rename the current version of a soldier:
+objs := save.Sections[0].Objects
+for i := len(objs) - 1; i >= 0; i-- {
+	if name, ok := xcomsave.Find(objs[i].Properties, "strFirstName").(*xcomsave.StrProperty); ok {
+		name.Value.Str = "Jane"
+		break
+	}
+}
+err = save.WriteFile("save_Save 1") // recompress, update both checksums
+```
+
+`X2Header` holds every header field. The body is a list of sections of
+objects (`X2Object`: class name, properties and any natively serialized
+data); the first section is the `XComGameStateHistory` and its game state
+objects, the second the `X2EventManager`. Properties use the same types as
+Enemy Unknown saves, plus `DelegateProperty` and `InterfaceProperty`. Data the
+package cannot decode is kept as raw bytes (`RawProperty`, `X2Object.NativeData`
+and `X2Object.Unparsed`), so a save always writes back with the same contents.
+
+Saves written this way do not match the game's compressed bytes (the game uses
+a different LZO compressor), but their decompressed contents are identical,
+and the game loads them: a War of the Chosen save rewritten by this package,
+and one with an edited soldier name and supplies count, loaded and played
+normally, story events included. Notes:
+
+- Each section is compressed separately, as the game does: the game loads the
+  sections as separate streams, and a save with a chunk spanning the end of
+  the history and the start of the `X2EventManager` loads, but its story
+  events never fire.
+- The game ties a save to its file through the save slot in the header:
+  manual saves are named `save_Save <slot>`. An exact copy of a save under
+  another name (`save_Save 0` copied to `save_Save 3`, still slot 0) loads,
+  but its story progression stalls. To write a save under a new name, set
+  `Header.SaveSlot` to match; `X2SlotFromFileName` gives the slot for a file
+  name. The save name and description can stay as they are.
+
+Base XCOM 2 (0x14) saves have been tested against a real save, which
+parses and round-trips exactly, and whose rewritten copy loads and plays in
+the game with its story intact; they differ from War of the Chosen ones in
+their header fields and archive licensee version (108, not 120), and can
+have more sections (an `X2ImageCaptureManager` section follows the event
+manager). Plain War of the Chosen (0x15) saves follow the documented layout
+but have not yet been tested against a real save.
+
+XCOM 2 saves convert to and from JSON too, in their own layout (a header,
+then sections of objects, each with its properties in the same format as for
+Enemy Unknown saves). Floats are always written with full precision, so the
+JSON converts back to the same save:
+
+```go
+js := save.MarshalXComJSON(xcomsave.JSONOptions{})
+save, err = xcomsave.UnmarshalX2JSON(js) // or ReadX2JSONFile
+```
+
+`xcomsave.JSONVersion` reports which game a JSON file is for.
+
 ## Command-line tools
 
 Go equivalents of the original tools. Download them from the
@@ -59,6 +127,11 @@ go install github.com/scottvail/go-xcomsave/cmd/json2xcom@latest
 xcom2json [-o out.json] [-crlf|-lf] [-exact-floats] save62
 json2xcom [-o save62] save62.json
 ```
+
+Both tools handle XCOM 2 saves as well, telling the games apart by the
+version in the save or JSON header. When `json2xcom` writes an XCOM 2 save to
+a file named `save_Save <slot>`, it sets the save slot in the header to match,
+as the game requires (see the notes above); `-slot <n>` sets it explicitly.
 
 ## Building
 
@@ -119,6 +192,11 @@ and its `xcom2json.exe` output, the reference for the file format. They are
 stored byte for byte (see `.gitattributes`), so make sure git does not
 convert their line endings.
 
+`testdata/x2-wotc-save0` and `testdata/x2-wotc-save5` are War of the Chosen
+(Tactical Legacy Pack) saves made at the Avenger, during and after the
+tutorial, and `testdata/x2-save2` is a base XCOM 2 save (with the day-one
+DLC) made at the Avenger: together the reference for the XCOM 2 format.
+
 ## License
 
 Copyright (C) 2026 Scott Vail.
@@ -138,3 +216,10 @@ GPL v2 or later), and the `lzo` package is a port of
 [minilzo](http://www.oberhumer.com/opensource/lzo/) (Copyright (C) 1996-2015
 Markus F.X.J. Oberhumer, GPL v2 or later). This project is not affiliated with
 either.
+
+The XCOM 2 header layout is based on Dan Archer's reverse-engineered
+[XCOM 2 save game file format](https://github.com/danarcher/XCom2ModTool/blob/master/SaveGameFormat.md)
+notes, in particular the field names and order and the version-specific
+fields. Two details differ from those notes, confirmed against real saves: the
+description starts at offset 24, and the value after the language is the CRC
+of the compressed data.
